@@ -28,12 +28,11 @@ def init_db():
                 category TEXT NOT NULL
             )
         """)
-        try:
-            conn.execute(
-                "INSERT OR IGNORE INTO app_categories (app_name, category) VALUES ('__probe__', 'meeting')"
-            )
-            conn.execute("DELETE FROM app_categories WHERE app_name = '__probe__'")
-        except sqlite3.IntegrityError:
+        # INSERT OR IGNORE での試し書きは CHECK 違反も黙って無視するので、スキーマを直接見る
+        schema = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'app_categories'"
+        ).fetchone()[0]
+        if "CHECK" in schema.upper():
             # 旧 CHECK 制約あり → テーブルを再作成してデータを移行
             conn.execute("ALTER TABLE app_categories RENAME TO _app_categories_old")
             conn.execute("""
