@@ -12,6 +12,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+import startup
 from database import init_db, get_categories, set_category
 
 DB_PATH = Path(__file__).parent / "activity.db"
@@ -20,7 +21,7 @@ init_db()
 
 st.set_page_config(
     page_title="Activity Tracker",
-    page_icon="🖥️",
+    page_icon=":material/monitoring:",
     layout="wide",
 )
 
@@ -78,8 +79,8 @@ def build_sessions(df: pd.DataFrame, gap_seconds: int = 20) -> pd.DataFrame:
 
 # ─── サイドバー: 期間選択 ──────────────────────────────────────
 
-st.sidebar.title("⚙️ フィルター")
-view_mode = st.sidebar.radio("表示期間", ["日", "週", "月"], horizontal=True)
+st.sidebar.header(":material/tune: フィルター")
+view_mode = st.sidebar.segmented_control("表示期間", ["日", "週", "月"], default="日", required=True)
 
 today = datetime.now().date()
 
@@ -104,33 +105,54 @@ else:
 
 # ─── ヘッダー ─────────────────────────────────────────────────
 
-st.title("🖥️ PC Activity Tracker")
-st.caption(f"期間: {period_label}　　最終更新: {datetime.now().strftime('%H:%M:%S')}")
-if st.button("🔄 データを更新"):
-    st.cache_data.clear()
-    st.rerun()
+with st.container(horizontal=True, vertical_alignment="bottom"):
+    st.title("Activity Tracker", anchor=False)
+    st.space("stretch")
+    if st.button("更新", icon=":material/refresh:"):
+        st.cache_data.clear()
+        st.rerun()
+st.caption(f"{period_label}　·　最終更新 {datetime.now().strftime('%H:%M:%S')}")
 
+categories = get_categories()
 df = load_data(start_dt, end_dt)
 has_data = not df.empty
 
+
+def calc_score(focus_min: float, distraction_min: float) -> float | None:
+    total = focus_min + distraction_min
+    return None if total == 0 else round(focus_min / total * 100, 1)
+
+
+def fmt_hm(minutes: float) -> str:
+    return f"{int(minutes // 60)}時間{int(minutes % 60):02d}分"
+
+
 if has_data:
+    df["cat"] = df["app_name"].map(lambda a: categories.get(a, "neutral"))
     sessions = build_sessions(df)
     total_minutes = df["duration_seconds"].sum() / 60
-    active_days   = df["date"].nunique()
+    daily_min     = df.groupby("date")["duration_seconds"].sum() / 60
+    cat_min       = df.groupby("cat")["duration_seconds"].sum() / 60
     top_app       = df.groupby("app_name")["duration_seconds"].sum().idxmax()
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("合計作業時間", f"{total_minutes / 60:.1f} 時間")
-    m2.metric("合計 (分)",   f"{total_minutes:.0f} 分")
-    m3.metric("記録日数",    f"{active_days} 日")
-    m4.metric("最多使用アプリ", top_app)
-    st.divider()
+    period_score  = calc_score(cat_min.get("focus", 0), cat_min.get("distraction", 0))
+    spark = (daily_min / 60).round(1).tolist() if len(daily_min) > 1 else None
+
+    with st.grid(4, gap="small", min_column_width=180):
+        st.metric("合計作業時間", fmt_hm(total_minutes), border=True, height="stretch",
+                  chart_data=spark, chart_type="bar")
+        st.metric("1日平均", fmt_hm(daily_min.mean()), border=True, height="stretch",
+                  help=f"記録のある {len(daily_min)} 日の平均")
+        st.metric("生産性スコア", f"{period_score:.0f}" if period_score is not None else "—",
+                  border=True, height="stretch", help="集中 ÷ (集中 + 気晴らし) × 100")
+        st.metric("最多使用アプリ", top_app, border=True, height="stretch")
 else:
-    st.info("この期間のデータがありません。「⚙️ 設定」タブは引き続き利用できます。")
+    st.info("この期間のデータがありません。設定タブは引き続き利用できます。", icon=":material/info:")
 
 # ─── タブ ─────────────────────────────────────────────────────
 
 tab_summary, tab_timeline, tab_timeband, tab_productivity, tab_meeting, tab_settings = st.tabs(
-    ["📊 集計", "📅 タイムライン", "🕐 時間帯分析", "🎯 生産性スコア", "🤝 会議分析", "⚙️ 設定"]
+    [":material/bar_chart: 集計", ":material/view_timeline: タイムライン", ":material/schedule: 時間帯",
+     ":material/target: 生産性", ":material/groups: 会議", ":material/settings: 設定"]
 )
 
 
@@ -150,44 +172,49 @@ with tab_summary:
         )
 
         col_bar, col_pie = st.columns([3, 2])
-        with col_bar:
-            st.subheader("アプリ別使用時間 (上位 15)")
+        with col_bar.container(border=True, height="stretch"):
+            st.markdown("**アプリ別使用時間** · 上位 15")
             fig_bar = px.bar(
                 app_totals.head(15),
                 x="minutes", y="app_name", orientation="h",
-                labels={"minutes": "使用時間 (分)", "app_name": "アプリ"},
-                color="minutes", color_continuous_scale="Blues", text="minutes",
+                labels={"minutes": "使用時間 (分)", "app_name": ""}, text="minutes",
             )
-            fig_bar.update_traces(texttemplate="%{text:.1f}分", textposition="outside")
-            fig_bar.update_layout(yaxis={"categoryorder": "total ascending"}, coloraxis_showscale=False)
-            st.plotly_chart(fig_bar, use_container_width=True)
+            fig_bar.update_traces(texttemplate="%{text:.0f}分", textposition="outside", cliponaxis=False)
+            fig_bar.update_layout(yaxis={"categoryorder": "total ascending"}, margin=dict(l=0, r=40, t=10, b=0))
+            st.plotly_chart(fig_bar)
 
-        with col_pie:
-            st.subheader("使用割合 (上位 10)")
-            fig_pie = px.pie(
-                app_totals.head(10), values="minutes", names="app_name", hole=0.4,
-                color_discrete_sequence=px.colors.sequential.Blues_r,
-            )
-            fig_pie.update_traces(textposition="inside", textinfo="percent+label")
-            st.plotly_chart(fig_pie, use_container_width=True)
+        with col_pie.container(border=True, height="stretch"):
+            st.markdown("**使用割合**")
+            # 上位 7 + その他 (上位だけで割合を出すと実際より大きく見えるため)
+            pie_df = app_totals.head(7)[["app_name", "minutes"]]
+            rest = app_totals["minutes"].iloc[7:].sum()
+            if rest > 0:
+                pie_df = pd.concat([pie_df, pd.DataFrame([{"app_name": "その他", "minutes": rest}])])
+            fig_pie = px.pie(pie_df, values="minutes", names="app_name", hole=0.6)
+            fig_pie.update_traces(textposition="inside", textinfo="percent", sort=False)
+            fig_pie.update_layout(margin=dict(l=0, r=0, t=10, b=0),
+                                  annotations=[dict(text=fmt_hm(total_minutes), showarrow=False, font_size=16)])
+            st.plotly_chart(fig_pie)
 
         if view_mode != "日":
-            st.subheader("日別アプリ使用時間推移")
-            top5 = app_totals.head(5)["app_name"].tolist()
-            daily = (
-                df[df["app_name"].isin(top5)]
-                .groupby(["date", "app_name"])["duration_seconds"]
-                .sum().reset_index()
-                .assign(minutes=lambda x: (x["duration_seconds"] / 60).round(1))
-            )
-            fig_daily = px.bar(
-                daily, x="date", y="minutes", color="app_name", barmode="stack",
-                labels={"minutes": "使用時間 (分)", "date": "日付", "app_name": "アプリ"},
-                color_discrete_sequence=px.colors.qualitative.Set2,
-            )
-            st.plotly_chart(fig_daily, use_container_width=True)
+            with st.container(border=True):
+                st.markdown("**日別の使用時間** · 上位 5 アプリ")
+                top5 = app_totals.head(5)["app_name"].tolist()
+                daily = (
+                    df.assign(app=df["app_name"].where(df["app_name"].isin(top5), "その他"))
+                    .groupby(["date", "app"])["duration_seconds"]
+                    .sum().reset_index()
+                    .assign(minutes=lambda x: (x["duration_seconds"] / 60).round(1))
+                )
+                fig_daily = px.bar(
+                    daily, x="date", y="minutes", color="app", barmode="stack",
+                    labels={"minutes": "使用時間 (分)", "date": "", "app": ""},
+                    category_orders={"app": top5 + ["その他"]},
+                )
+                fig_daily.update_layout(legend=dict(orientation="h", y=1.1), margin=dict(t=10))
+                st.plotly_chart(fig_daily)
 
-        st.subheader("🔍 ウィンドウタイトル詳細")
+        st.subheader("ウィンドウタイトル詳細", anchor=False)
         selected_app = st.selectbox(
             "アプリを選択",
             options=app_totals["app_name"].tolist(),
@@ -202,7 +229,11 @@ with tab_summary:
             .rename(columns={"window_title": "ウィンドウタイトル", "minutes": "使用時間 (分)"})
             [["ウィンドウタイトル", "使用時間 (分)"]]
         )
-        st.dataframe(title_df, use_container_width=True, hide_index=True)
+        st.dataframe(
+            title_df, hide_index=True,
+            column_config={"使用時間 (分)": st.column_config.ProgressColumn(
+                format="%.1f 分", min_value=0, max_value=float(title_df["使用時間 (分)"].max()))},
+        )
 
 
 # ════════════════════════════════════════════════════════════════
@@ -210,7 +241,6 @@ with tab_summary:
 # ════════════════════════════════════════════════════════════════
 
 with tab_timeline:
-    st.subheader("📅 作業タイムライン")
 
     if not has_data:
         st.warning("この期間のデータがありません。")
@@ -240,7 +270,6 @@ with tab_timeline:
                 hover_data={"window_title": True, "duration_min": True,
                             "start": "|%H:%M:%S", "end": "|%H:%M:%S", "app_name": False},
                 labels={"app_name": "アプリ", "duration_min": "時間(分)", "window_title": "タイトル"},
-                color_discrete_sequence=px.colors.qualitative.Set2,
             )
             fig_gantt.update_layout(
                 xaxis_title="時刻",
@@ -255,7 +284,7 @@ with tab_timeline:
                     ],
                 ),
             )
-            st.plotly_chart(fig_gantt, use_container_width=True)
+            st.plotly_chart(fig_gantt)
 
             with st.expander("セッション一覧"):
                 tbl = day_sessions[["start", "end", "app_name", "window_title", "duration_min"]].copy()
@@ -265,7 +294,7 @@ with tab_timeline:
                     "start": "開始", "end": "終了",
                     "app_name": "アプリ", "window_title": "ウィンドウタイトル", "duration_min": "時間(分)"
                 })
-                st.dataframe(tbl, use_container_width=True, hide_index=True)
+                st.dataframe(tbl, hide_index=True)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -273,7 +302,6 @@ with tab_timeline:
 # ════════════════════════════════════════════════════════════════
 
 with tab_timeband:
-    st.subheader("🕐 時間帯別の作業内容")
 
     if not has_data:
         st.warning("この期間のデータがありません。")
@@ -296,7 +324,7 @@ with tab_timeband:
 
         cols = st.columns(len(present_bands))
         for col, band in zip(cols, present_bands):
-            with col:
+            with col.container(border=True):
                 st.markdown(f"**{band}**")
                 bdf = (
                     band_app[band_app["time_band"] == band]
@@ -304,21 +332,19 @@ with tab_timeband:
                 )
                 fig = px.bar(
                     bdf, x="minutes", y="app_name", orientation="h",
-                    color="minutes", color_continuous_scale="Blues",
                     labels={"minutes": "分", "app_name": ""},
                     text="minutes",
                 )
-                fig.update_traces(texttemplate="%{text:.0f}分", textposition="outside")
+                fig.update_traces(texttemplate="%{text:.0f}分", textposition="outside", cliponaxis=False)
                 fig.update_layout(
-                    height=300, margin=dict(l=0, r=20, t=10, b=30),
-                    coloraxis_showscale=False,
+                    height=300, margin=dict(l=0, r=30, t=10, b=30), xaxis_title=None,
                     yaxis={"categoryorder": "total ascending"},
                 )
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig)
 
         st.divider()
         heat_col, heat_toggle_col = st.columns([5, 1])
-        heat_col.subheader("時間帯 × アプリ 使用時間ヒートマップ")
+        heat_col.subheader("時間帯 × アプリ", anchor=False)
         hide_zero = heat_toggle_col.toggle("ゼロ行を非表示", value=True, key="hide_zero_heat")
 
         top_apps_heat = (
@@ -339,14 +365,13 @@ with tab_timeband:
             heat_pivot = heat_pivot[heat_pivot.sum(axis=1) >= 0.5]
         fig_heat = px.imshow(
             heat_pivot,
-            labels={"x": "時間帯", "y": "アプリ", "color": "使用時間 (分)"},
-            color_continuous_scale="Blues",
+            labels={"x": "時間帯", "y": "アプリ", "color": "分"},
             aspect="auto",
             text_auto=".0f",
             x=[f"{h}時" for h in range(24)],
         )
         fig_heat.update_layout(height=400)
-        st.plotly_chart(fig_heat, use_container_width=True)
+        st.plotly_chart(fig_heat)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -354,27 +379,19 @@ with tab_timeband:
 # ════════════════════════════════════════════════════════════════
 
 with tab_productivity:
-    st.subheader("🎯 生産性スコア")
-
-    categories = get_categories()
 
     if not categories:
         st.info("「⚙️ 設定」タブでアプリを「集中」または「気晴らし」に分類してください。")
     elif not has_data:
         st.warning("この期間のデータがありません。")
     else:
-        def calc_score(focus_min: float, distraction_min: float) -> float | None:
-            total = focus_min + distraction_min
-            return None if total == 0 else round(focus_min / total * 100, 1)
-
         def score_color(score: float | None) -> str:
             if score is None:  return "#9E9E9E"
             if score >= 70:    return "#43A047"
             if score >= 40:    return "#FB8C00"
             return "#E53935"
 
-        df_scored = df.copy()
-        df_scored["cat"] = df_scored["app_name"].map(lambda a: categories.get(a, "neutral"))
+        df_scored = df
         daily_cat = (
             df_scored.groupby(["date", "cat"])["duration_seconds"]
             .sum().reset_index()
@@ -399,14 +416,13 @@ with tab_productivity:
             focus_total_h    = daily_pivot["focus"].sum() / 60
             distract_total_h = daily_pivot["distraction"].sum() / 60
 
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("平均スコア",   f"{avg_score:.1f} / 100")
-            c2.metric("ベストデー",   f"{best_day}  ({best_score:.0f}点)")
-            c3.metric("合計集中時間", f"{focus_total_h:.1f} 時間")
-            c4.metric("合計気晴らし", f"{distract_total_h:.1f} 時間")
-            st.divider()
+            with st.grid(4, gap="small", min_column_width=180):
+                st.metric("平均スコア",   f"{avg_score:.1f} / 100", border=True, height="stretch")
+                st.metric("ベストデー",   f"{best_day:%m/%d}  ({best_score:.0f}点)", border=True, height="stretch")
+                st.metric("合計集中時間", f"{focus_total_h:.1f} 時間", border=True, height="stretch")
+                st.metric("合計気晴らし", f"{distract_total_h:.1f} 時間", border=True, height="stretch")
 
-            st.subheader("日別 生産性スコア")
+            st.subheader("日別 生産性スコア", anchor=False)
             bar_colors = [score_color(s) for s in daily_pivot["score"]]
             fig_score = go.Figure(go.Bar(
                 x=daily_pivot["date"].astype(str),
@@ -423,7 +439,7 @@ with tab_productivity:
                 xaxis_title="日付",
                 height=350,
             )
-            st.plotly_chart(fig_score, use_container_width=True)
+            st.plotly_chart(fig_score)
 
             st.subheader("集中時間 vs 気晴らし時間")
             fig_stack = go.Figure()
@@ -439,7 +455,7 @@ with tab_productivity:
                 barmode="stack", yaxis_title="使用時間 (分)", xaxis_title="日付",
                 height=300, legend=dict(orientation="h", yanchor="bottom", y=1.02),
             )
-            st.plotly_chart(fig_stack, use_container_width=True)
+            st.plotly_chart(fig_stack)
 
             with st.expander("アプリ別 集中/気晴らし 内訳"):
                 breakdown = (
@@ -454,7 +470,7 @@ with tab_productivity:
                 breakdown["カテゴリ"] = breakdown["カテゴリ"].map(
                     {"focus": "🟢 集中", "distraction": "🔴 気晴らし"}
                 )
-                st.dataframe(breakdown, use_container_width=True, hide_index=True)
+                st.dataframe(breakdown, hide_index=True)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -462,9 +478,7 @@ with tab_productivity:
 # ════════════════════════════════════════════════════════════════
 
 with tab_meeting:
-    st.subheader("🤝 会議分析 — 会議が集中力に与える影響")
-
-    categories = get_categories()
+    st.caption("会議が集中力に与える影響")
     meeting_apps = {a for a, c in categories.items() if c == "meeting"}
 
     if not meeting_apps:
@@ -477,12 +491,8 @@ with tab_meeting:
         focus_apps      = {a for a, c in categories.items() if c == "focus"}
         distract_apps   = {a for a, c in categories.items() if c == "distraction"}
 
-        def calc_score(f, d):
-            return round(f / (f + d) * 100, 1) if (f + d) > 0 else None
-
         # 日別集計 (会議 / 集中 / 気晴らし)
-        df_m = df.copy()
-        df_m["cat"] = df_m["app_name"].map(lambda a: categories.get(a, "neutral"))
+        df_m = df
 
         daily = (
             df_m.groupby(["date", "cat"])["duration_seconds"]
@@ -502,21 +512,24 @@ with tab_meeting:
         avg_meeting     = dpivot.loc[has_meeting, "meeting"].mean()
         heavy_threshold = dpivot["meeting"].quantile(0.5)  # 中央値を閾値に
 
-        heavy_days = dpivot[dpivot["meeting"] >= heavy_threshold].dropna(subset=["score"])
-        light_days = dpivot[dpivot["meeting"] <  heavy_threshold].dropna(subset=["score"])
+        # 「多い日」= 中央値より多い日。>= だと中央値 0 のとき全日が「多い日」になる
+        heavy_days = dpivot[dpivot["meeting"] >  heavy_threshold].dropna(subset=["score"])
+        light_days = dpivot[dpivot["meeting"] <= heavy_threshold].dropna(subset=["score"])
 
         heavy_score = heavy_days["score"].mean() if not heavy_days.empty else None
         light_score = light_days["score"].mean() if not light_days.empty else None
-        score_diff  = (light_score - heavy_score) if (heavy_score and light_score) else None
+        score_diff  = (light_score - heavy_score) if heavy_score is not None and light_score is not None else None
 
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("平均会議時間/日",   f"{avg_meeting:.0f} 分" if not pd.isna(avg_meeting) else "—")
-        c2.metric("会議多い日 平均スコア", f"{heavy_score:.1f}" if heavy_score else "—")
-        c3.metric("会議少ない日 平均スコア", f"{light_score:.1f}" if light_score else "—")
-        c4.metric("集中力への影響",
-                  f"{score_diff:+.1f} 点" if score_diff else "—",
-                  help="会議少ない日 − 会議多い日。プラスなら会議が少ない日のほうが集中できている")
-        st.divider()
+        with st.grid(4, gap="small", min_column_width=180):
+            st.metric("平均会議時間/日", f"{avg_meeting:.0f} 分" if not pd.isna(avg_meeting) else "—",
+                      border=True, height="stretch")
+            st.metric("会議多い日のスコア", f"{heavy_score:.1f}" if heavy_score is not None else "—",
+                      border=True, height="stretch")
+            st.metric("会議少ない日のスコア", f"{light_score:.1f}" if light_score is not None else "—",
+                      border=True, height="stretch")
+            st.metric("集中力への影響", f"{score_diff:+.1f} 点" if score_diff is not None else "—",
+                      border=True, height="stretch",
+                      help="会議少ない日 − 会議多い日。プラスなら会議が少ない日のほうが集中できている")
 
         # ── 日別 会議時間 + 生産性スコア 複合グラフ ──────────────
         st.subheader("日別 会議時間 と 生産性スコアの推移")
@@ -546,13 +559,14 @@ with tab_meeting:
             height=380,
             hovermode="x unified",
         )
-        st.plotly_chart(fig_combo, use_container_width=True)
+        st.plotly_chart(fig_combo)
 
         # ── 散布図: 会議時間 vs スコア ────────────────────────────
         st.subheader("会議時間 vs 生産性スコア（相関）")
 
         scatter_df = dpivot.dropna(subset=["score"]).copy()
-        if len(scatter_df) >= 2:
+        # 会議時間が全日同じだと回帰直線が引けない (polyfit が例外)
+        if scatter_df["meeting"].nunique() >= 2:
             x_vals = scatter_df["meeting"].values
             y_vals = scatter_df["score"].values
             coef   = np.polyfit(x_vals, y_vals, 1)
@@ -574,7 +588,7 @@ with tab_meeting:
                 line=dict(dash="dash", color="#E53935"),
             )
             fig_scatter.update_layout(height=380)
-            st.plotly_chart(fig_scatter, use_container_width=True)
+            st.plotly_chart(fig_scatter)
 
             direction = "下がる傾向" if coef[0] < 0 else "上がる傾向"
             st.caption(
@@ -582,10 +596,10 @@ with tab_meeting:
                 f"（1に近いほど正の相関、-1に近いほど負の相関）"
             )
         else:
-            st.info("散布図を表示するにはスコアが算出できる日が 2 日以上必要です。")
+            st.info("散布図を表示するには、会議時間の異なる日が 2 日以上必要です。")
 
         # ── 会議多い日 vs 少ない日 比較 ───────────────────────────
-        st.subheader(f"会議多い日 vs 少ない日の比較（閾値: {heavy_threshold:.0f} 分/日）")
+        st.subheader(f"会議多い日 vs 少ない日（中央値 {heavy_threshold:.0f} 分/日で区分）")
 
         compare_data = []
         for label, group in [("🟣 会議多い日", heavy_days), ("🟢 会議少ない日", light_days)]:
@@ -600,7 +614,7 @@ with tab_meeting:
                 })
         if compare_data:
             compare_df = pd.DataFrame(compare_data).set_index("区分")
-            st.dataframe(compare_df.round(1), use_container_width=True)
+            st.dataframe(compare_df.round(1))
 
             fig_compare = go.Figure()
             metrics = ["平均会議 (分)", "平均集中 (分)", "平均気晴らし (分)"]
@@ -618,7 +632,7 @@ with tab_meeting:
                 height=320,
                 legend=dict(orientation="h", yanchor="bottom", y=1.02),
             )
-            st.plotly_chart(fig_compare, use_container_width=True)
+            st.plotly_chart(fig_compare)
 
         # ── 時間帯別 会議分布 ──────────────────────────────────────
         st.subheader("時間帯別 会議分布")
@@ -636,18 +650,17 @@ with tab_meeting:
             meeting_hourly,
             x="hour", y="minutes",
             labels={"hour": "時間帯", "minutes": "会議時間 (分)"},
-            color="minutes",
-            color_continuous_scale="Purples",
+            color_discrete_sequence=["#7C3AED"],
             text="minutes",
         )
-        fig_mhour.update_traces(texttemplate="%{text:.0f}", textposition="outside")
+        fig_mhour.update_traces(texttemplate="%{text:.0f}", textposition="outside", cliponaxis=False)
         fig_mhour.update_layout(
             xaxis=dict(tickmode="array", tickvals=list(range(24)),
                        ticktext=[f"{h}時" for h in range(24)]),
             coloraxis_showscale=False,
             height=300,
         )
-        st.plotly_chart(fig_mhour, use_container_width=True)
+        st.plotly_chart(fig_mhour)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -655,7 +668,7 @@ with tab_meeting:
 # ════════════════════════════════════════════════════════════════
 
 with tab_settings:
-    st.subheader("⚙️ アプリカテゴリ設定")
+    st.subheader("アプリカテゴリ", anchor=False)
     st.caption("集中: 生産性スコアを上げるアプリ　／　気晴らし: スコアを下げるアプリ　／　未分類: スコアに影響しない")
 
     all_apps_query_start = datetime.now() - timedelta(days=30)
@@ -720,45 +733,20 @@ with tab_settings:
 
     # ── Windows スタートアップ管理 ────────────────────────────────
     st.divider()
-    st.subheader("🚀 Windows スタートアップ")
+    st.subheader("Windows スタートアップ", anchor=False)
+    st.caption("トレイアイコンの右クリックメニューからも切り替えられます。")
 
-    import winreg
-    import sys
-
-    STARTUP_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    STARTUP_APP_NAME = "ActivityTracker"
-    _tracker_script = str(Path(__file__).parent / "tracker.py")
-    _pythonw = sys.executable.replace("python.exe", "pythonw.exe").replace("python", "pythonw")
-    _startup_cmd = f'"{_pythonw}" "{_tracker_script}"'
-
-    def _is_in_startup() -> bool:
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_KEY, 0, winreg.KEY_READ) as k:
-                winreg.QueryValueEx(k, STARTUP_APP_NAME)
-            return True
-        except OSError:
-            return False
-
-    def _add_to_startup():
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.SetValueEx(k, STARTUP_APP_NAME, 0, winreg.REG_SZ, _startup_cmd)
-
-    def _remove_from_startup():
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_REG_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.DeleteValue(k, STARTUP_APP_NAME)
-
-    in_startup = _is_in_startup()
-
-    if in_startup:
-        st.success("✅ スタートアップに登録済みです。PC 起動時にトラッカーが自動起動します。")
-        st.code(_startup_cmd, language=None)
-        if st.button("🗑️ スタートアップから削除", type="secondary"):
-            _remove_from_startup()
-            st.success("削除しました。次回 PC 起動時から自動起動しなくなります。")
+    registered = startup.registered_command()
+    want = st.toggle("PC 起動時にトラッカーを自動起動する", value=registered is not None)
+    try:
+        if want and registered != startup.COMMAND:
+            startup.enable()
             st.rerun()
-    else:
-        st.info("スタートアップ未登録です。PC 起動時にトラッカーを自動起動したい場合は登録してください。")
-        if st.button("➕ スタートアップに追加", type="primary"):
-            _add_to_startup()
-            st.success("登録しました。次回 PC 起動時から自動でトラッカーが起動します。")
+        elif not want and registered is not None:
+            startup.disable()
             st.rerun()
+    except OSError as e:
+        st.error(f"登録に失敗しました: {e}", icon=":material/error:")
+
+    if registered is not None:
+        st.code(registered, language=None)
